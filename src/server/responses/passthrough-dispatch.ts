@@ -1724,6 +1724,7 @@ export async function preparePassthroughExchange(
     }
 
     const recoveryContentType = upstreamResponse.headers.get("content-type")?.toLowerCase() ?? "";
+    let opaquePreludeReleased = false;
     const streamedFunctionOutputCandidate = upstreamResponse.ok
       && !!upstreamResponse.body
       && (recoveryContentType.includes("text/event-stream") || (!recoveryContentType && upstreamRequestsStream))
@@ -1746,9 +1747,11 @@ export async function preparePassthroughExchange(
         }, {
           allowMissingContentType: !recoveryContentType && upstreamRequestsStream,
           replayReadErrors: true,
+          boundControlPrelude: clientRequestedStream === true,
         });
       if (options.abortSignal?.aborted) return transportFailureResponse(options.abortSignal.reason);
       upstreamResponse = preflight.response;
+      opaquePreludeReleased = preflight.kind === "accepted" && preflight.preludeHoldExpired === true;
       if (preflight.kind === "failed") {
         // A zero-output failure does not undo an ambiguous replacement already sent.
         if (!configuredTransientSendBudgetExhausted() && !sendBudgetState.ambiguousResendSpent) {
@@ -1875,6 +1878,9 @@ export async function preparePassthroughExchange(
     const streamRecoveryContentType = upstreamResponse.headers.get("content-type")?.toLowerCase() ?? "";
     const protocolRecoveryCandidate = upstreamResponse.ok
       && !!upstreamResponse.body
+      // The opaque-state check already released these lifecycle events for delivery.
+      // A second preflight would hold the same progress again until model output arrives.
+      && !opaquePreludeReleased
       && !isNonReplayableResponse(upstreamResponse)
       // The WebSocket transport settles its own ambiguous failures and marks them
       // non-replayable; re-reading its body here would be a second owner of one exchange.

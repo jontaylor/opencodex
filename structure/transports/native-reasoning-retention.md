@@ -46,6 +46,10 @@ When the pinned target is unavailable or fails, normal selection and failover ru
 
 `src/server/responses/core-opaque-recovery.ts` selects bounded zero-output stream preflight from
 opaque state in the actual outbound body, even without a process-local serving record after restart.
+For streaming callers, the first parsed lifecycle event starts a one-second inspection window.
+An explicit rejection inside the window can trigger the sanitized rebuild. On expiry the gateway
+releases the buffered events and the pending read in order. Reset recovery skips this released
+stream so subsequent progress and any late error reach the client on the same attempt.
 The flat SSE error projector preserves a caller-validated 400 rejection identity, including its
 dedicated code or exact verification wording. A successful native replay remains untouched.
 Only the existing explicit rejection identities can

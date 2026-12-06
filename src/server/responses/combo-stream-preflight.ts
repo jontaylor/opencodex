@@ -686,7 +686,7 @@ function failedTerminalResponse(
 }
 
 export type ComboStreamPreflightResult =
-  | { kind: "accepted"; response: Response }
+  | { kind: "accepted"; response: Response; preludeHoldExpired?: true }
   | { kind: "failed"; response: Response; codexModelRefusal?: CodexAccountModelRefusal }
   /**
    * The body errored mid-stream and `replayReadErrors` asked for the prefix back rather than
@@ -716,6 +716,7 @@ export async function preflightComboStreamResponse(
     replayCleanEof?: boolean;
     requiredToolPrelude?: boolean;
     degeneratePrelude?: boolean;
+    boundControlPrelude?: boolean;
     signal?: AbortSignal;
     onUpstreamActivity?: () => void;
   },
@@ -745,6 +746,7 @@ export async function preflightComboStreamResponse(
   const commentaryItemIds = new Set<string>();
   let holdTimer: ReturnType<typeof setTimeout> | undefined;
   let holdDeadline: Promise<"hold-expired"> | undefined;
+  const boundPrelude = options?.boundControlPrelude || options?.degeneratePrelude || options?.requiredToolPrelude;
   // Native delivery already inspects raw usage; these bytes may contain display estimates.
   const collectUsage = !isNativePassthroughSseResponse(response);
   const inspector = createSseInspector({
@@ -780,7 +782,7 @@ export async function preflightComboStreamResponse(
         const heldReasoning = options?.degeneratePrelude === true
           ? comboStreamDegeneratePrelude(payload, commentaryItemIds)
           : options?.requiredToolPrelude && requiredToolReasoningPrelude(payload);
-        if (options?.degeneratePrelude || options?.requiredToolPrelude) holdDeadline ??= new Promise(resolve => {
+        if (boundPrelude) holdDeadline ??= new Promise(resolve => {
           holdTimer = setTimeout(() => resolve("hold-expired"), COMBO_STREAM_PRELUDE_HOLD_MS);
         });
         const degenerateTerminal = options?.degeneratePrelude === true
@@ -835,7 +837,7 @@ export async function preflightComboStreamResponse(
         if (observed === "hold-expired") {
           // Expiry commits this child. Hand the in-flight read to the relay so its
           // eventual chunk/error is delivered exactly once, never lost to the race.
-          return { kind: "accepted", response: replayBufferedResponse(response, reader, buffered, pendingRead) };
+          return { kind: "accepted", response: replayBufferedResponse(response, reader, buffered, pendingRead), preludeHoldExpired: true };
         }
         next = observed;
       } catch (error) {

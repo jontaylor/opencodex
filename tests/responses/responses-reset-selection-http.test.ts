@@ -84,6 +84,53 @@ async function readAll(response: Response): Promise<{ text: string; error?: unkn
 }
 
 describe("reset selection over real local HTTP", () => {
+  test.each([
+    ["fixture/model", "response.completed"],
+    ["combo/slow", "response.completed"],
+    ["fixture/model", "response.failed"],
+  ])("saved reasoning streams progress on %s before %s", async (model, terminalType) => {
+    const finish = Promise.withResolvers<void>();
+    const nextProgress = Promise.withResolvers<void>();
+    const id = "resp_prefilling";
+    const progress = frame("response.in_progress", { response: { id, status: "in_progress", output: [] } });
+    const up = upstream([{ headers: {}, pull: async (controller, step) => {
+      if (step === 0) controller.enqueue(encoder.encode(created(id) + progress));
+      else if (step === 1) {
+        await nextProgress.promise;
+        controller.enqueue(encoder.encode(progress));
+      } else {
+        await finish.promise;
+        const terminal = terminalType === "response.completed" ? completed(id) : frame("response.failed", {
+          response: { id, status: "failed", error: { code: "invalid_encrypted_content", message: "The encrypted content could not be verified." } },
+        });
+        controller.enqueue(encoder.encode(terminal));
+        return true;
+      }
+    } }]);
+    const config = localConfig(up.url);
+    config.combos = { slow: { strategy: "failover", targets: [{ provider: "fixture", model: "model" }] } };
+    const input = [{ type: "reasoning", encrypted_content: "fixture-saved-reasoning", summary: [] },
+      { role: "user", content: "continue" }];
+    try {
+      const response = await proxy(config)({ model, store: false, input }, AbortSignal.timeout(4_000));
+      const reader = response.body!.getReader();
+      const first = await readUntil(reader, '"type":"response.in_progress"');
+      expect(first).toContain('"type":"response.created"');
+      nextProgress.resolve();
+      const second = await readUntil(reader, '"type":"response.in_progress"');
+      expect(second).toContain('"type":"response.in_progress"');
+      finish.resolve();
+      const terminal = await readUntil(reader, `"type":"${terminalType}"`);
+      expect(terminal).toContain(`"type":"${terminalType}"`);
+      expect((first + second + terminal).match(/"type":"response\.in_progress"/g)).toHaveLength(2);
+      expect(up.sends).toHaveLength(1);
+      expect(JSON.stringify(up.sends[0])).toContain("fixture-saved-reasoning");
+    } finally {
+      nextProgress.resolve();
+      finish.resolve();
+    }
+  });
+
   for (const store of [false, true]) {
     test("a healthy slow stream gets its head before the upstream resumes (store=" + store + ")", async () => {
       const gate = Promise.withResolvers<void>();
